@@ -1,5 +1,6 @@
 import com.chip.PaymentApi;
 import com.chip.model.*;
+import okhttp3.OkHttpClient;
 import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -9,17 +10,31 @@ import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
+import retrofit2.Retrofit;
 
+import javax.net.ssl.HostnameVerifier;
+import javax.net.ssl.SSLSession;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
 import java.net.HttpURLConnection;
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
 import java.security.SignatureException;
 import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.security.spec.InvalidKeySpecException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 public class ApiTest {
 
@@ -165,5 +180,135 @@ public class ApiTest {
                 "-----END PUBLIC KEY-----";
 
         Assert.assertTrue(api.verify(content, signature, publicKey));
+    }
+
+    @Test
+    public void testTlsHostnameVerifierIsEnforced() throws Exception {
+        OkHttpClient client = okHttpClientOf(api);
+        HostnameVerifier verifier = client.hostnameVerifier();
+
+        X509Certificate certificate = testCertificate();
+        SSLSession session = (SSLSession) Proxy.newProxyInstance(
+                SSLSession.class.getClassLoader(),
+                new Class<?>[]{SSLSession.class},
+                (proxy, method, args) -> {
+                    if ("getPeerCertificates".equals(method.getName())) {
+                        return new X509Certificate[]{certificate};
+                    }
+                    return defaultValue(method.getReturnType());
+                });
+
+        Assert.assertTrue("certificate for gate.chip-in.asia must be accepted for that host",
+                verifier.verify("gate.chip-in.asia", session));
+        Assert.assertFalse("certificate for gate.chip-in.asia must not be accepted for another host",
+                verifier.verify("evil.example", session));
+    }
+
+    @Test
+    public void testApiKeyIsNotLogged() throws Exception {
+        List<String> messages = new CopyOnWriteArrayList<>();
+        Logger logger = Logger.getLogger(OkHttpClient.class.getName());
+        Level previousLevel = logger.getLevel();
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                if (record.getMessage() != null) {
+                    messages.add(record.getMessage());
+                }
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        handler.setLevel(Level.ALL);
+        logger.setLevel(Level.ALL);
+        logger.addHandler(handler);
+        try {
+            api.getService().getPurchase(TEST_UUID).execute();
+        } finally {
+            logger.removeHandler(handler);
+            logger.setLevel(previousLevel);
+        }
+
+        for (String message : messages) {
+            Assert.assertFalse("API key leaked into HTTP log: " + message,
+                    message.contains(TEST_TOKEN));
+        }
+    }
+
+    private static OkHttpClient okHttpClientOf(PaymentApi api) throws Exception {
+        InvocationHandler handler = Proxy.getInvocationHandler(api.getService());
+        Retrofit retrofit = null;
+        for (Field field : handler.getClass().getDeclaredFields()) {
+            if (Retrofit.class.isAssignableFrom(field.getType())) {
+                field.setAccessible(true);
+                retrofit = (Retrofit) field.get(handler);
+            }
+        }
+        Assert.assertNotNull("Retrofit instance not found on service proxy", retrofit);
+        return (OkHttpClient) retrofit.callFactory();
+    }
+
+    private static Object defaultValue(Class<?> type) {
+        if (!type.isPrimitive()) {
+            return null;
+        }
+        if (type == boolean.class) {
+            return false;
+        }
+        if (type == byte.class) {
+            return (byte) 0;
+        }
+        if (type == short.class) {
+            return (short) 0;
+        }
+        if (type == int.class) {
+            return 0;
+        }
+        if (type == long.class) {
+            return 0L;
+        }
+        if (type == float.class) {
+            return 0f;
+        }
+        if (type == double.class) {
+            return 0d;
+        }
+        if (type == char.class) {
+            return '\0';
+        }
+        return null;
+    }
+
+    private static X509Certificate testCertificate() throws CertificateException {
+        // test-only self-signed certificate with SAN DNS:gate.chip-in.asia
+        String pem = "-----BEGIN CERTIFICATE-----\n"
+                + "MIIDNzCCAh+gAwIBAgIUNINJLPSkwciYPVR8j47F86p/is4wDQYJKoZIhvcNAQEL\n"
+                + "BQAwHDEaMBgGA1UEAwwRZ2F0ZS5jaGlwLWluLmFzaWEwHhcNMjYxMjI3MDYxNjU1\n"
+                + "WhcNMzYxMjI0MDYxNjU1WjAcMRowGAYDVQQDDBFnYXRlLmNoaXAtaW4uYXNpYTCC\n"
+                + "ASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAIp9Vm0UB4DeTMbfknb4HdpM\n"
+                + "RVsxHzGuNZwgjH8nnGUnmGrpYZdVvpaDBlE7cDzsEImpucITl39oepgWIooOE2Do\n"
+                + "uROw6GUVOZYgIX8w0cRbq8tvNlCOFAQ2cyjhAD3IIv+23zEgQ04P5652RpDBIN00\n"
+                + "xtCZDrsTV4F7ud7X6CNk/i94ISypyIxMbrigpAl7P92owDhzRZ52QzwSvUNv7lRC\n"
+                + "rdfqduMaEPudvOiqeNy+OaxkIonX2lzCYCGD79JqV0vEUG9M5/b3FHxOlFW69WAM\n"
+                + "s4l2IcegQPwHozZYJmmNSSjT+R9XhuFU06jI0xzQccbXd956k0LE1qM/p+pq5qsC\n"
+                + "AwEAAaNxMG8wHQYDVR0OBBYEFGlicTs9kV8Ei1KErH41xaEWpzpAMB8GA1UdIwQY\n"
+                + "MBaAFGlicTs9kV8Ei1KErH41xaEWpzpAMA8GA1UdEwEB/wQFMAMBAf8wHAYDVR0R\n"
+                + "BBUwE4IRZ2F0ZS5jaGlwLWluLmFzaWEwDQYJKoZIhvcNAQELBQADggEBADNiMNff\n"
+                + "HSGGyrpFzvjQwkxZRLJx9UfISSHkJHlOq97D175qyV3yv5m7WuvmR5Ftx6tjzguU\n"
+                + "1SXUMuKCdZONDmmZvRsXhqi5IwXoQLakD8Z3kqjFTgTrMQS+cc8is8dhxob7Dsx/\n"
+                + "ajXlbEfDY5BwVjI0ogCiCBFAJENNRm5vXx6ntY8cOB3+BGPtHDU/kA69HV+swAxm\n"
+                + "kjsvgzkIfm9zVJhyuXwczceMNdVvB07HfG5sHCBcoCHAs7D0z7zlZ+fr4udjw0wo\n"
+                + "L2Z0FBUMDiCdbuKP5zDclZGc500ELMK5sOQXIhl7O7DhsN86TlnZifAtUECg6bKg\n"
+                + "B3900WrxD+DIc6M=\n"
+                + "-----END CERTIFICATE-----\n";
+        CertificateFactory factory = CertificateFactory.getInstance("X.509");
+        return (X509Certificate) factory.generateCertificate(
+                new ByteArrayInputStream(pem.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
 }
