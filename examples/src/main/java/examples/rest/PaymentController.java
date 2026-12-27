@@ -61,12 +61,18 @@ public class PaymentController {
     public ResponseEntity callback(HttpEntity<String> httpEntity) throws IOException, CertificateException, NoSuchAlgorithmException, SignatureException, InvalidKeySpecException, InvalidKeyException {
         String data = httpEntity.getBody();
         String xsignature = httpEntity.getHeaders().getFirst("X-Signature");
+        if (data == null || xsignature == null) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).build();
+        }
 
         PublicKey publicKeyUtil = new PublicKey();
         String publicKey = publicKeyUtil.getPublicKey();
 
         Boolean result = api.verify(data, xsignature, publicKey);
         System.out.println(String.format("/callback VERIFIED: %b", result));
+        if (!Boolean.TRUE.equals(result)) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
 
         return ResponseEntity.ok("");
     }

@@ -4,18 +4,14 @@ import com.google.gson.Gson;
 import com.chip.model.ApiErrors;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
-import okhttp3.logging.HttpLoggingInterceptor;
 import retrofit2.Response;
 import retrofit2.Retrofit;
 import retrofit2.converter.gson.GsonConverterFactory;
 
-import javax.net.ssl.*;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.security.*;
 import java.security.cert.CertificateException;
-import java.security.cert.CertificateFactory;
-import java.security.cert.X509Certificate;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
@@ -49,15 +45,13 @@ public class PaymentApi {
     private OkHttpClient getClient() {
         OkHttpClient.Builder client = new OkHttpClient.Builder();
 
-        client.hostnameVerifier((s, sslSession) -> true);
+        // Keep the default TLS hostname verifier: it binds the server certificate to the
+        // endpoint host so an on-path attacker cannot present a valid certificate for
+        // another host and read the Authorization header.
         client.addInterceptor(chain -> {
             Request request = chain.request().newBuilder().addHeader("Authorization", "Bearer " + apiKey).build();
             return chain.proceed(request);
         });
-
-        HttpLoggingInterceptor logging = new HttpLoggingInterceptor();
-        logging.level(HttpLoggingInterceptor.Level.BODY);
-        client.addInterceptor(logging);
 
         return client.build();
     }
